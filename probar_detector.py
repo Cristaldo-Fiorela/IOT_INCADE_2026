@@ -16,6 +16,9 @@ import argparse
 import csv
 import json
 import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import cv2
@@ -85,6 +88,46 @@ def evaluar(lugares, autos, umbral, base):
     }
 
 
+def suavizar(historial, tiempos, n):
+    """Un lugar cambia de estado solo cuando el estado nuevo se repite n cuadros seguidos.
+    Así un cuadro suelto donde YOLO no vio un auto no cuenta como salida.
+    Devuelve (historial suavizado, eventos, cambios sin confirmar al final)."""
+    ids = list(historial[0])
+    actual = dict(historial[0])
+    suave = [dict(actual)]
+    eventos = []
+    cuenta = {i: 0 for i in ids}
+    desde = {}
+    for k in range(1, len(historial)):
+        for i in ids:
+            if historial[k][i] != actual[i]:
+                if cuenta[i] == 0:
+                    desde[i] = tiempos[k]  # el evento se fecha en el primer cuadro distinto
+                cuenta[i] += 1
+                if cuenta[i] >= n:
+                    actual[i] = historial[k][i]
+                    cuenta[i] = 0
+                    eventos.append((desde[i], i, "entrada" if actual[i] else "salida"))
+            else:
+                cuenta[i] = 0
+        suave.append(dict(actual))
+    pendientes = [(desde[i], i) for i in ids if cuenta[i] > 0]
+    return suave, eventos, pendientes
+
+
+def enviar(url, lugar, ocupado, ts):
+    """Manda el estado de un lugar al webhook de n8n. Devuelve el código HTTP o el error."""
+    cuerpo = json.dumps({"lugar": lugar, "ocupado": ocupado, "ts": ts.strftime("%Y-%m-%dT%H:%M:%S")}).encode()
+    req = urllib.request.Request(url, data=cuerpo, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception as e:  # sin conexión, dirección mal escrita, etc.
+        return str(e)
+
+
 def dibujar(frame, lugares, estado, autos, titulo):
     out = frame.copy()
     for a in autos:
@@ -142,13 +185,19 @@ def main():
     ap.add_argument("--lugares", default="lugares.json")
     ap.add_argument("--zonas", default="A,B", help="filas a analizar (por defecto A,B)")
     ap.add_argument("--excluir", default="A1", help="lugares a saltear, separados por coma")
-    ap.add_argument("--cuadros", type=int, default=15, help="cuántos cuadros repartidos en el video")
+    ap.add_argument("--cuadros", type=int, default=6, help="cuántos cuadros repartidos en el video")
     ap.add_argument("--cada", type=float, help="en vez de --cuadros: uno cada N segundos de video")
     ap.add_argument("--conf", type=float, default=0.25, help="confianza mínima de YOLO")
     ap.add_argument("--umbral", type=float, default=0.30, help="cuánto del lugar tiene que estar tapado")
     ap.add_argument("--base", type=float, default=0.5, help="parte de abajo del auto que cuenta (0 a 1)")
     ap.add_argument("--modelo", default="yolov8n.pt", help="probá yolov8s.pt o yolov8m.pt si no ve autos chicos")
     ap.add_argument("--imgsz", type=int, default=1280)
+    ap.add_argument("--confirmar", type=int, default=2,
+                    help="cuántos cuadros seguidos tiene que repetirse un cambio para darlo por cierto")
+    ap.add_argument("--webhook", help="URL del webhook de n8n; si la ponés, se envían los estados y eventos")
+    ap.add_argument("--inicio", default="2026-01-01 08:00:00", help="hora simulada a la que arranca el video")
+    ap.add_argument("--min-por-seg", type=float, default=15.0,
+                    help="minutos simulados que representa cada segundo de video")
     ap.add_argument("--salida", default="salida")
     args = ap.parse_args()
     if bool(args.video) == bool(args.imagen):
@@ -167,6 +216,7 @@ def main():
     salida.mkdir(exist_ok=True)
     ids = [l["id"] for l in lugares]
     historial = []
+    tiempos = []
 
     with open(salida / "estados.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -178,6 +228,7 @@ def main():
             estado = evaluar(lugares, autos, args.umbral, args.base)
             ocup = sum(estado.values())
             historial.append(estado)
+            tiempos.append(seg)
             w.writerow([round(seg, 1), len(ids) - ocup, ocup] + [int(estado[i]) for i in ids])
             titulo = f"t={seg:.1f}s  libres={len(ids) - ocup}  ocupados={ocup}  autos detectados={len(autos)}"
             cv2.imwrite(str(salida / f"cuadro_{n:02d}_{seg:.1f}s.jpg"), dibujar(frame, lugares, estado, autos, titulo))
@@ -187,7 +238,44 @@ def main():
         inestables = [i for i in ids if sum(historial[k][i] != historial[k - 1][i] for k in range(1, len(historial))) >= 3]
         if inestables:
             print("Lugares que cambian de estado muchas veces (revisalos):", ", ".join(inestables))
-    print(f"\nListo. Mirá las imágenes y estados.csv en la carpeta '{salida}'.")
+    if len(historial) > 1:
+        suave, eventos, pendientes = suavizar(historial, tiempos, args.confirmar)
+        with open(salida / "estados_suavizado.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["segundo", "libres", "ocupados"] + ids)
+            for t, est in zip(tiempos, suave):
+                oc = sum(est.values())
+                w.writerow([round(t, 1), len(ids) - oc, oc] + [int(est[i]) for i in ids])
+        with open(salida / "eventos.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["segundo", "lugar", "tipo"])
+            for t, i, tipo in eventos:
+                w.writerow([round(t, 1), i, tipo])
+        print(f"\nEventos (un cambio vale si se repite {args.confirmar} cuadros seguidos):")
+        for t, i, tipo in eventos:
+            print(f"  t={t:6.1f}s  {i:3s} {tipo}")
+        if not eventos:
+            print("  (ninguno)")
+        if pendientes:
+            print("Cambios sin confirmar al final del video:", ", ".join(f"{i} (desde t={t:.1f}s)" for t, i in pendientes))
+        if args.webhook:
+            inicio = datetime.fromisoformat(args.inicio)
+            # primero el estado inicial (los lugares que ya estaban ocupados), después los eventos
+            envios = [(tiempos[0], i, True) for i in ids if suave[0][i]]
+            envios += sorted(((t, i, tipo == "entrada") for t, i, tipo in eventos), key=lambda e: e[0])
+            print(f"\nEnviando {len(envios)} mensajes a {args.webhook}")
+            errores = 0
+            for t, i, ocupado in envios:
+                ts = inicio + timedelta(minutes=t * args.min_por_seg)
+                res = enviar(args.webhook, i, ocupado, ts)
+                errores += res != 200
+                print(f"  {ts:%H:%M}  {i:3s} {'ocupado' if ocupado else 'libre  '}  -> {res}")
+            print(f"Enviados: {len(envios) - errores}  con error: {errores}")
+        else:
+            print("\n(Para mandar esto a n8n, agregá --webhook URL)")
+    elif args.webhook:
+        print("Con una imagen suelta no se envía nada: usá --video.")
+    print(f"\nListo. Mirá las imágenes, estados.csv, estados_suavizado.csv y eventos.csv en la carpeta '{salida}'.")
 
 
 if __name__ == "__main__":
