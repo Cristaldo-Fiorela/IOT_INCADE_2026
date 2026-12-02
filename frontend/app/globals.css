@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+@theme {
+  --color-fondo: #0f1419;
+  --color-panel: #171e26;
+  --color-borde: #2a3340;
+  --color-tenue: #9aa7b4;
+  --color-libre: #4ade80;
+  --color-ocupado: #ff6b6b;
+  --color-aviso: #fbbf24;
+  --font-sans: "Sora", ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+  background: var(--color-fondo);
+  color: #e8eef4;
+  font-family: var(--font-sans);
+}
