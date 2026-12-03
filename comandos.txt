@@ -1,0 +1,8 @@
+
+////////////////////////// TEST DE DESTECCION  ////////////////////////
+
+python probar_detector.py --video  MATERIAL\estacionamiento.mp4 --lugares MATERIAL\lugares.csv --cuadros 15 --webhook http://dietpi.local:5678/webhook-test/garage-iot
+
+////////////////////////// DETECCION EN VIVO ////////////////////////
+
+python detector_en_vivo.py --video MATERIAL\estacionamiento.mp4 --lugares MATERIAL\lugares.csv --webhook http://dietpi.local:5678/webhook-test/garage-iot --reset-webhook http://dietpi.local:5678/webhook/garage-reset
