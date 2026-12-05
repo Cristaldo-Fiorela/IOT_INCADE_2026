@@ -1,6 +1,8 @@
 -- Esquema del estacionamiento inteligente (PostgreSQL)
 -- Se ejecuta solo la primera vez que arranca el contenedor de la base.
 
+CREATE DATABASE estacionamiento;
+
 CREATE TABLE garage (
   id        SERIAL PRIMARY KEY,
   nombre    VARCHAR(100) NOT NULL,
