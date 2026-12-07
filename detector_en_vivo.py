@@ -209,7 +209,7 @@ def crear_servidor(comp, host, puerto):
                     while comp.corriendo:
                         with comp.cond:
                             comp.cond.wait_for(lambda: comp.version != version or not comp.corriendo, timeout=2)
-                            if comp.jpeg is None or comp.version == version:
+                            if comp.jpeg is None:
                                 continue
                             jpeg, version = comp.jpeg, comp.version
                         self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "

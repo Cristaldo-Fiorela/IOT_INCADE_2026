@@ -1,0 +1,30 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Node.js y Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Variables de entorno y credenciales
+.env
+.env.*
+!.env.example
+
+# Archivos temporales MJPEG
+/mjpeg.bin
+/mjpeg-headers.txt
+/primer-cuadro.jpg
+
+# Logs
+*.log
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
